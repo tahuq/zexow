@@ -1,98 +1,55 @@
-# zexow
+# sidaw
 
-A tiny TypeScript checker: xpath probe for XML documents, readable in one sitting.
+sidaw is an inspector for `.dockerignore` rules, previewing exactly what gets uploaded to the image builder and tracing every inclusion back to a pattern.
 
-Xpath probe checks for XML documents (typescript, single file, no dependencies)
+## Why the context matters
 
-## Documentation
+Anything not filtered out travels to the builder ahead of step one. One overlooked dependency folder slows everything dramatically, while an unnoticed secrets file may be copied into an image and published. The rules resemble Git's yet diverge in important ways, so mistakes are easy.
 
-- [Usage](./USAGE.md)
-- [Design](./DESIGN.md)
-
-## Quick start
+## Usage
 
 ```sh
-npx zexow sample.xml
+sidaw ./web
+sidaw --largest 15 ./backend
+sidaw ./web --why certs/private.pem
 ```
 
-From code:
+The first command prints the total size and file count of the context. The last one answers for a single path which pattern decided its fate and on which line.
 
-```ts
-import { run } from "./index";
+## How matching differs
 
-process.exitCode = run(["--apply", "sample.xml"]);
-```
+- A pattern without a slash matches only at the context root, not at any depth.
+- To match everywhere you need a `**/` prefix.
+- The last matching line wins, including negations.
+- A negated file inside an excluded directory is still sent, unlike in git.
+- A per Dockerfile ignore file, named after it, replaces the root one entirely.
 
-Returns 0 if nothing was found, 1 if any check failed, 2 if the input could not be read.
+sidaw implements the builder's matching and prints a warning when a pattern would have behaved differently under git rules.
 
-## The problem
+## The report
 
-Edge cases drive this project. Example one: whitespace between elements may or may not be significant. Example two: namespace prefixes are arbitrary; only the URI identifies the namespace.
+Files are grouped by top level directory with cumulative sizes, so the heavy subtree is obvious at once. Anything that looks sensitive is listed separately regardless of size: private keys, environment files, cloud credential folders and `.git` itself. The git directory is a frequent surprise, because it contains every file ever committed, including the password that was removed last year.
 
-## Setup
+## Suggestions
 
-```sh
-npm install github:tahuq/zexow
-```
+`--suggest` emits lines to add, limited to directories that are conventionally generated such as build outputs and dependency caches. It never proposes excluding source files, because a missing file fails a build loudly while a wrong one can fail silently.
 
-Zero dependencies; requires Node 20 or newer.
+## Without a daemon
 
-## Checks
+The analysis is pure filesystem work and needs no container engine, so it runs on a laptop without Docker installed or in a lightweight job before the build starts. Symbolic links are reported as links, matching what the builder sends.
 
-- An XML declaration's encoding must match the actual bytes.
-- CDATA sections and escaped text are equivalent after parsing.
-- Attribute order is not significant, so canonical form needs sorting.
+## Failing a build
 
-## Command-line options
+`--max-size 200MB` exits with status 1 when the context grows past the budget, and `--deny '*.pem'` does the same when a matching file would be included. Status 2 means the directory or ignore file could not be read. These two checks are cheap enough to run on every commit.
 
-| Option | Effect |
-|---|---|
-| `--apply` | write fixes to a new file |
-| `--first N` | check only the first N elements |
-| `--stop` | halt after the first failing check |
-| `--from-stdin` | take input on standard input |
+## Multi stage builds
 
-## Not supported
+The context is uploaded once for the whole build, no matter how many stages consume it. The tool scans copy directives and names uploaded items that no directive ever touches, which are good candidates for exclusion. Wildcard copies of the whole directory make that analysis meaningless, and the report says so when it sees one.
 
-Pathological inputs may be slow; correctness wins.
+## Named contexts
 
-## Common questions
+Additional contexts passed with `--build-context` are not covered by the root ignore file at all. Point sidaw at each of those directories separately to see what they carry.
 
-**Large inputs?**
-It reads elements incrementally, so memory use stays low.
+## Reading the totals
 
-**CI friendly?**
-Yes; exit status plus optional JSON.
-
-
-## Reporting issues
-
-Open an issue with the smallest element that shows the problem.
-
-## Reference
-
-Whitespace between elements may or may not be significant. Namespace prefixes are arbitrary; only the URI identifies the namespace. An XML declaration's encoding must match the actual bytes. CDATA sections and escaped text are equivalent after parsing. Attribute order is not significant, so canonical form needs sorting. External entities can read local files if the parser resolves them (XXE).
-
-## Example run
-
-```
-[WARN] zexow element=1 whitespace between elements may or may not be significant
-[OK] zexow element=2 namespace prefixes are arbitrary; only the URI identifies th
-[WARN] zexow element=3 an XML declaration's encoding must match the actual bytes
-[FIXABLE] zexow element=4 CDATA sections and escaped text are equivalent after parsing
-[WARN] zexow element=5 attribute order is not significant, so canonical form needs 
-[OK] zexow element=6 external entities can read local files if the parser resolve
-[FIXABLE] zexow element=7 whitespace between elements may or may not be significant
-```
-
-## How it is tested
-
-Tests run every check against small inputs and compare the result with a golden file. Regressions get a new golden file.
-
-## Principles
-
-Everything is a command-line option. Fails closed; options open it up. Results on stdout, errors on stderr.
-
-## Releases
-
-- 0.1.0 published as a GitHub release.
+Sizes are of the files as they sit on disk; the transfer is incremental on recent builders, so a second build sends only what changed. The first build on a fresh runner pays the full price every time, which is the number worth optimising for hosted pipelines.
